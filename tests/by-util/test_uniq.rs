@@ -1513,3 +1513,32 @@ fn test_obsolete_skip_saturates_on_overflow(#[case] args: &[&str]) {
         .succeeds()
         .stdout_is("a\n");
 }
+
+#[rstest]
+#[case("-f", "skip-fields")]
+#[case("-s", "skip-chars")]
+#[case("-w", "check-chars")]
+fn test_overflowing_count_with_suffix_is_invalid(
+    #[case] option: &str,
+    #[case] name: &str,
+    #[values("18446744073709551616x", "+18446744073709551616x")] count: &str,
+) {
+    new_ucmd!()
+        .args(&[option, count])
+        .fails_with_code(1)
+        .stderr_only(format!("uniq: Invalid argument for {name}: {count}\n"));
+}
+
+#[rstest]
+#[case("-f", "a\n")]
+#[case("-s", "a\n")]
+#[case("-w", "a\nb\n")]
+fn test_overflowing_count_saturates(#[case] option: &str, #[case] expected: &str) {
+    for count in ["18446744073709551616", "+99999999999999999999"] {
+        new_ucmd!()
+            .args(&[option, count])
+            .pipe_in("a\nb\n")
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
