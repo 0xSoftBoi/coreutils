@@ -243,7 +243,7 @@ fn write_padding<W: Write>(writer: &mut W, n: usize) -> io::Result<()> {
 #[derive(Debug)]
 pub enum OutputType<'a> {
     Str(String),
-    OsStr(&'a OsString),
+    OsStr(&'a OsStr),
     Integer(i64),
     Unsigned(u64),
     UnsignedHex(u64),
@@ -469,18 +469,18 @@ fn print_str(s: &str, flags: Flags, width: usize, precision: Precision) {
     let _ = write_padded_bytes(io::stdout(), s.as_bytes(), flags.left, width, precision);
 }
 
-/// Prints a `OsString` value based on the provided flags, width, and precision.
+/// Prints a `OsStr` value based on the provided flags, width, and precision.
 /// for unix it converts it to bytes then tries to print it if failed print the lossy string version
 /// for windows, `OsString` uses UTF-16 internally which doesn't map directly to bytes like Unix,
 /// so we fall back to lossy string conversion to handle invalid UTF-8 sequences gracefully
 ///
 /// # Arguments
 ///
-/// * `s` - The `OsString` to be printed.
+/// * `s` - The `OsStr` to be printed.
 /// * `flags` - A reference to the Flags struct containing formatting flags.
 /// * `width` - The width of the field for the printed string.
 /// * `precision` - How many digits of precision, if any.
-fn print_os_str(s: &OsString, flags: Flags, width: usize, precision: Precision) {
+fn print_os_str(s: &OsStr, flags: Flags, width: usize, precision: Precision) {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -526,24 +526,30 @@ fn context_not_supported() -> String {
     strip_errno(&io::Error::from_raw_os_error(uucore::libc::ENOTSUP))
 }
 
-fn quote_file_name(file_name: &OsStr, quoting_style: QuotingStyle) -> String {
+fn quote_file_name(file_name: &OsStr, quoting_style: QuotingStyle) -> OsString {
     escape_name(file_name, quoting_style, get_ctype_encoding())
+}
+
+/// Quote a file name for an error message.
+fn quote_for_message(file_name: &OsStr) -> String {
+    quote_file_name(file_name, QuotingStyle::SHELL_ESCAPE_ALWAYS)
         .to_string_lossy()
-        .to_string()
+        .into_owned()
 }
 
 fn get_quoted_file_name(
-    display_name: &str,
+    display_name: &OsStr,
     file: &OsString,
     file_type: FileType,
     quoting_style: QuotingStyle,
-) -> Result<String, i32> {
+) -> Result<OsString, i32> {
+    let mut quoted_name = quote_file_name(display_name, quoting_style);
     if file_type.is_symlink() {
-        let quoted_display_name = quote_file_name(OsStr::new(display_name), quoting_style);
         match fs::read_link(file) {
             Ok(dst) => {
-                let quoted_dst = quote_file_name(dst.as_os_str(), quoting_style);
-                Ok(format!("{quoted_display_name} -> {quoted_dst}"))
+                quoted_name.push(" -> ");
+                quoted_name.push(quote_file_name(dst.as_os_str(), quoting_style));
+                Ok(quoted_name)
             }
             Err(e) => {
                 show_error!("{e}");
@@ -551,15 +557,15 @@ fn get_quoted_file_name(
             }
         }
     } else {
-        Ok(quote_file_name(OsStr::new(display_name), quoting_style))
+        Ok(quoted_name)
     }
 }
 
 fn process_token_filesystem(
     t: &Token,
     meta: &StatFs,
-    display_name: &str,
-    quote_name: impl Fn(&str) -> String,
+    display_name: &OsStr,
+    quoting_style: impl Fn() -> QuotingStyle,
 ) {
     match *t {
         Token::Byte(byte) => print_raw_byte(byte),
@@ -570,6 +576,7 @@ fn process_token_filesystem(
             precision,
             format,
         } => {
+            let quoted_name;
             let output = match format {
                 // free blocks available to non-superuser
                 'a' => OutputType::Integer(meta.avail_blocks() as i64),
@@ -586,9 +593,12 @@ fn process_token_filesystem(
                 // maximum length of filenames
                 'l' => OutputType::Unsigned(meta.namelen()),
                 // quoted file name
-                'n' if flag.quote => OutputType::Str(quote_name(display_name)),
+                'n' if flag.quote => {
+                    quoted_name = quote_file_name(display_name, quoting_style());
+                    OutputType::OsStr(&quoted_name)
+                }
                 // file name
-                'n' => OutputType::Str(display_name.to_string()),
+                'n' => OutputType::OsStr(display_name),
                 // block size (for faster transfers)
                 's' => OutputType::Unsigned(meta.io_size()),
                 // fundamental block size (for block counts)
@@ -1184,7 +1194,7 @@ impl Stater {
         &self,
         t: &Token,
         meta: &Metadata,
-        display_name: &str,
+        display_name: &OsStr,
         file: &OsString,
         file_type: FileType,
         follow_symbolic_links: bool,
@@ -1201,6 +1211,7 @@ impl Stater {
                 precision,
                 format,
             } => {
+                let quoted_name;
                 let output = match format {
                     // access rights in octal
                     'a' => OutputType::UnsignedOct(0o7777 & meta.mode()),
@@ -1221,10 +1232,7 @@ impl Stater {
                                 "{}",
                                 translate!(
                                     "stat-selinux-failed-get-context",
-                                    "file" => quote_file_name(
-                                        OsStr::new(display_name),
-                                        QuotingStyle::SHELL_ESCAPE_ALWAYS
-                                    ),
+                                    "file" => quote_for_message(display_name),
                                     "error" => error
                                 )
                             );
@@ -1260,21 +1268,21 @@ impl Stater {
                         None => OutputType::Str(String::new()),
                     },
                     // quoted file name
-                    'n' if flag.quote => OutputType::Str(quote_file_name(
-                        OsStr::new(display_name),
-                        self.quoting_style(),
-                    )),
+                    'n' if flag.quote => {
+                        quoted_name = quote_file_name(display_name, self.quoting_style());
+                        OutputType::OsStr(&quoted_name)
+                    }
                     // file name
-                    'n' => OutputType::Str(display_name.to_string()),
+                    'n' => OutputType::OsStr(display_name),
                     // quoted file name with dereference if symbolic link
                     'N' => {
-                        let file_name = get_quoted_file_name(
+                        quoted_name = get_quoted_file_name(
                             display_name,
                             file,
                             file_type,
                             self.quoting_style(),
                         )?;
-                        OutputType::Str(file_name)
+                        OutputType::OsStr(&quoted_name)
                     }
                     // optimal I/O transfer size hint
                     'o' => OutputType::Unsigned(meta.blksize()),
@@ -1354,8 +1362,7 @@ impl Stater {
     }
 
     fn do_stat(&self, file: &OsStr, stdin_is_fifo: bool) -> UResult<i32> {
-        let display_name = file.to_string_lossy();
-        let quoted_name = || quote_file_name(file, QuotingStyle::SHELL_ESCAPE_ALWAYS);
+        let display_name = file;
         let file = if cfg!(unix) && display_name == "-" {
             if self.show_fs {
                 show_error!("{}", StatError::StdinFilesystemMode);
@@ -1376,9 +1383,7 @@ impl Stater {
 
                     // Usage
                     for t in tokens {
-                        process_token_filesystem(t, &meta, &display_name, |name| {
-                            quote_file_name(OsStr::new(name), self.quoting_style())
-                        });
+                        process_token_filesystem(t, &meta, display_name, || self.quoting_style());
                     }
                     self.raise_format_error()?;
                 }
@@ -1386,7 +1391,7 @@ impl Stater {
                     show_error!(
                         "{}",
                         StatError::CannotReadFilesystemInfo {
-                            file: quoted_name(),
+                            file: quote_for_message(display_name),
                             error
                         }
                     );
@@ -1402,7 +1407,7 @@ impl Stater {
                     if let Some(records) = &self.json_records {
                         records
                             .borrow_mut()
-                            .push(json::file_record(&display_name, &file, &meta));
+                            .push(json::file_record(display_name, &file, &meta));
                         return Ok(0);
                     }
                     let file_type = meta.file_type();
@@ -1418,7 +1423,7 @@ impl Stater {
                         if let Err(code) = self.process_token_files(
                             t,
                             &meta,
-                            &display_name,
+                            display_name,
                             &file,
                             file_type,
                             follow_symbolic_links,
@@ -1432,7 +1437,7 @@ impl Stater {
                     show_error!(
                         "{}",
                         StatError::CannotStatx {
-                            file: quoted_name(),
+                            file: quote_for_message(display_name),
                             error: strip_errno(&e)
                         }
                     );

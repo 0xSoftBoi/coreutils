@@ -20,10 +20,10 @@ use uucore::libc::mode_t;
 use crate::{pretty_time, system_time_to_timestamp};
 
 /// The record of `file`, named `display_name` as the text output names it.
-pub(crate) fn file_record(display_name: &str, file: &OsStr, meta: &Metadata) -> Value {
+pub(crate) fn file_record(display_name: &OsStr, file: &OsStr, meta: &Metadata) -> Value {
     let file_type = meta.file_type();
     let mut record = Map::new();
-    record.insert("file", display_name);
+    record.insert("file", display_name.to_string_lossy());
     if file_type.is_symlink()
         && let Ok(target) = Path::new(file).read_link()
     {

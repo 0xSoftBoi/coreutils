@@ -1233,6 +1233,38 @@ fn test_error_message_preserves_non_utf8_filename() {
     }
 }
 
+#[rstest]
+#[case::name(&["-c", "%n"], "shell-escape", b"tool\xff\nlink\xfe\n")]
+#[case::fs_name(&["-f", "-c", "%n"], "shell-escape", b"tool\xff\nlink\xfe\n")]
+#[case::quoted(
+    &["-c", "%N"],
+    "shell-escape",
+    b"'tool'$'\\377'\n'link'$'\\376' -> 'tool'$'\\377'\n"
+)]
+#[case::literal(&["-c", "%N"], "literal", b"tool\xff\nlink\xfe -> tool\xff\n")]
+#[cfg(target_os = "linux")]
+fn test_non_utf8_filename(
+    #[case] args: &[&str],
+    #[case] style: &str,
+    #[case] expected: &[u8],
+    #[values("C", "C.UTF-8")] locale: &str,
+) {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    let file = OsStr::from_bytes(b"tool\xff");
+    let link = OsStr::from_bytes(b"link\xfe");
+    at.touch(file);
+    at.relative_symlink_file(file, link);
+    ucmd.env("LC_ALL", locale)
+        .env("QUOTING_STYLE", style)
+        .args(args)
+        .args(&[file, link])
+        .succeeds()
+        .stdout_only_bytes(expected);
+}
+
 // --format prints a trailing newline, --printf prints nothing. -c is the
 // short form of --format and follows the same rule: the last one wins.
 #[rstest]
